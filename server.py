@@ -14,6 +14,7 @@ PAIRS_PATH = os.path.join(DATA_DIR, 'pairs.json')
 os.makedirs(DATA_DIR, exist_ok=True)
 
 SPECIAL = ['<unk>', '<pad>', '<bos>', '<eos>', '<sep>']
+PAD_ID = 1
 VOCAB_SIZE = 1500
 MAX_LEN = 256
 
@@ -39,11 +40,20 @@ class PairDataset(Dataset):
         return self.rows[index]
 
 
+def collate_batch(rows):
+    """Pad variable-length examples in a batch so they can be stacked."""
+    max_length = max(row.size(0) for row in rows)
+    batch = torch.full((len(rows), max_length), PAD_ID, dtype=torch.long)
+    for index, row in enumerate(rows):
+        batch[index, :row.size(0)] = row
+    return batch
+
+
 class Transformer(nn.Module):
     def __init__(self):
         super().__init__()
         d_model, n_heads, d_ff, n_layers = 128, 4, 512, 3
-        self.token_embedding = nn.Embedding(VOCAB_SIZE, d_model)
+        self.token_embedding = nn.Embedding(VOCAB_SIZE, d_model, padding_idx=PAD_ID)
         self.position_embedding = nn.Embedding(MAX_LEN, d_model)
         layer = nn.TransformerEncoderLayer(d_model=d_model, nhead=n_heads,
                                            dim_feedforward=d_ff, dropout=0.05,
@@ -54,9 +64,10 @@ class Transformer(nn.Module):
     def forward(self, ids):
         positions = torch.arange(ids.size(1), device=ids.device).unsqueeze(0)
         x = self.token_embedding(ids) + self.position_embedding(positions)
-        mask = torch.triu(torch.ones(ids.size(1), ids.size(1), dtype=torch.bool,
-                                     device=ids.device), diagonal=1)
-        x = self.encoder(x, mask=mask)
+        causal_mask = torch.triu(torch.ones(ids.size(1), ids.size(1), dtype=torch.bool,
+                                            device=ids.device), diagonal=1)
+        padding_mask = ids.eq(PAD_ID)
+        x = self.encoder(x, mask=causal_mask, src_key_padding_mask=padding_mask)
         return self.output(x)
 
 
@@ -159,7 +170,8 @@ class Trainer:
                 self.message = 'Нет примеров для обучения'
                 return
 
-            loader = DataLoader(dataset, batch_size=4, shuffle=True)
+            loader = DataLoader(dataset, batch_size=4, shuffle=True,
+                                collate_fn=collate_batch)
             device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
             self.model.to(device)
             self.model.train()
@@ -180,7 +192,8 @@ class Trainer:
                     optimizer.zero_grad(set_to_none=True)
                     logits = self.model(inputs)
                     loss = nn.functional.cross_entropy(
-                        logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1), ignore_index=1)
+                        logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1),
+                        ignore_index=PAD_ID)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                     optimizer.step()
@@ -243,8 +256,6 @@ class Trainer:
 
 
 trainer = Trainer()
-app = Flask(__name__, static_folder='.')
-CORS(app)
 
 
 @app.route('/')
