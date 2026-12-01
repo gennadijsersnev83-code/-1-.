@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NanoCahat — локальный чат</title>
+<style>
+:root{color-scheme:dark;background:#101114}*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden;background:#101114}#chat-app{width:100%;height:100%;border:0;display:block}
+</style>
+</head>
+<body>
+<iframe id="chat-app" title="NanoCahat" src="./Web%20MicroChat.html"></iframe>
+<script>
+(() => {
+  const frame = document.getElementById('chat-app');
+  frame.addEventListener('load', () => {
+    try {
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      if (!doc || !win) return;
+
+      doc.title = 'NanoCahat — локальный чат';
+      const brand = doc.querySelector('.brand span');
+      if (brand) brand.innerHTML = 'NanoCahat <span class="version-badge">V7</span>';
+      const welcome = doc.querySelector('.welcome p');
+      if (welcome) welcome.textContent = 'Загрузи JSON-файл весов V7 и начни общение.';
+      const modelTitle = doc.querySelector('.sidebar-bottom strong');
+      if (modelTitle) modelTitle.textContent = 'Локальная модель';
+      const modelHint = doc.querySelector('.sidebar-bottom .small');
+      if (modelHint) modelHint.innerHTML = 'Загружает сжатые веса V7 из <code>.json</code> или <code>.chatbot</code>.';
+
+      const style = doc.createElement('style');
+      style.textContent = `
+        .sidebar{transition:width .22s ease,flex-basis .22s ease,transform .22s ease,padding .22s ease!important}
+        .app.nano-sidebar-hidden .sidebar{width:0!important;flex-basis:0!important;min-width:0!important;padding-left:0!important;padding-right:0!important;overflow:hidden!important;border:0!important}
+        .chatitem{position:relative;padding-right:4px!important}.chatname{min-width:0!important}
+        .chat-actions{position:relative;flex:0 0 auto}
+        .chat-menu-button{width:32px;height:32px;padding:0!important;border:0!important;background:transparent!important;color:#a0a5b3!important;border-radius:8px!important;font-size:20px;line-height:1}
+        .chat-menu-button:hover{background:#343541!important;color:#fff!important}
+        .chat-popover{position:absolute;z-index:40;right:0;top:34px;width:176px;padding:5px;background:#23252e;border:1px solid #3b3e49;border-radius:11px;box-shadow:0 12px 32px #0009;display:grid;gap:3px}
+        .chat-popover[hidden]{display:none}
+        .chat-popover button{width:100%;text-align:left;background:transparent;border:0;border-radius:7px;padding:9px 10px;color:#e8e9ef;font-size:13px}
+        .chat-popover button:hover{background:#343641}.chat-popover button.delete{color:#ff9298}
+        .sidebar-toggle{display:inline-flex!important;align-items:center;justify-content:center;min-width:38px;min-height:38px}
+        .sidebar-scrim{display:none}
+        @media(max-width:720px){.app.nano-sidebar-hidden .sidebar{width:min(290px,86vw)!important;flex-basis:auto!important;padding:14px!important;border-right:1px solid var(--line)!important;transform:translateX(-105%)!important}.app.nano-sidebar-hidden .sidebar.open{transform:translateX(0)!important}.app.nano-sidebar-hidden .sidebar.open~.main{filter:none}}
+      `;
+      doc.head.appendChild(style);
+
+      const topbar = doc.querySelector('.topbar');
+      const app = doc.querySelector('.app');
+      const sidebar = doc.getElementById('sidebar');
+      if (!topbar || !app || !sidebar) return;
+
+      const collapsedKey = 'nanocahat_sidebar_collapsed';
+      if (win.localStorage.getItem(collapsedKey) === '1') app.classList.add('nano-sidebar-hidden');
+      const toggle = doc.createElement('button');
+      toggle.className = 'icon-btn sidebar-toggle';
+      toggle.type = 'button';
+      toggle.title = 'Свернуть или открыть боковую панель';
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.textContent = '☰';
+      topbar.insertBefore(toggle, topbar.firstChild);
+      toggle.addEventListener('click', () => {
+        if (win.matchMedia('(max-width: 720px)').matches) {
+          sidebar.classList.toggle('open');
+        } else {
+          app.classList.toggle('nano-sidebar-hidden');
+          win.localStorage.setItem(collapsedKey, app.classList.contains('nano-sidebar-hidden') ? '1' : '0');
+        }
+      });
+
+      let activeMenu = null;
+      function closeMenus() {
+        doc.querySelectorAll('.chat-popover').forEach(menu => menu.hidden = true);
+        activeMenu = null;
+      }
+      function renderChatList() {
+        const list = doc.getElementById('chatList');
+        if (!list) return;
+        list.replaceChildren();
+        if (!win.chats.length) {
+          const empty = doc.createElement('div'); empty.className = 'small'; empty.textContent = 'Пока нет чатов'; list.append(empty); return;
+        }
+        win.chats.forEach(chat => {
+          const row = doc.createElement('div');
+          row.className = 'chatitem' + (chat.id === win.activeId ? ' active' : '');
+          const name = doc.createElement('button');
+          name.className = 'chatname'; name.type = 'button'; name.textContent = chat.title; name.title = chat.title;
+          name.setAttribute('aria-label', 'Открыть чат ' + chat.title);
+          name.onclick = () => { closeMenus(); win.selectChat(chat.id); };
+          const actions = doc.createElement('div'); actions.className = 'chat-actions';
+          const menuButton = doc.createElement('button'); menuButton.className = 'chat-menu-button'; menuButton.type = 'button';
+          menuButton.textContent = '⋯'; menuButton.title = 'Действия с чатом'; menuButton.setAttribute('aria-label', menuButton.title);
+          const menu = doc.createElement('div'); menu.className = 'chat-popover'; menu.hidden = true;
+          const rename = doc.createElement('button'); rename.type = 'button'; rename.textContent = '✎  Переименовать';
+          rename.onclick = event => {
+            event.stopPropagation(); closeMenus();
+            const updated = win.prompt('Новое название чата:', chat.title);
+            if (updated === null) return;
+            const title = updated.trim();
+            if (!title) { win.alert('Название не должно быть пус��ым.'); return; }
+            chat.title = title.slice(0, 80); win.saveChats(); win.renderAll();
+          };
+          const remove = doc.createElement('button'); remove.type = 'button'; remove.className = 'delete'; remove.textContent = '▱  Удалить чат';
+          remove.onclick = event => { event.stopPropagation(); closeMenus(); win.deleteChat(chat.id); };
+          menu.append(rename, remove);
+          menuButton.onclick = event => {
+            event.stopPropagation();
+            const wasOpen = !menu.hidden;
+            closeMenus();
+            menu.hidden = wasOpen;
+            if (!wasOpen) activeMenu = menu;
+          };
+          actions.append(menuButton, menu);
+          row.append(name, actions); list.append(row);
+        });
+      }
+      win.renderList = renderChatList;
+      renderChatList();
+      doc.addEventListener('click', event => {
+        if (activeMenu && !event.target.closest('.chat-actions')) closeMenus();
+      });
+      doc.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenus(); });
+
+      // The embedded V7 UI already parses its compressed JSON weights and runs inference locally.
+      // Make the accepted model formats explicit and keep the original loader wired up.
+      const modelInput = doc.getElementById('modelFileInput');
+      if (modelInput) modelInput.accept = '.json,.chatbot';
+      const loadButton = doc.getElementById('loadModelBtn');
+      if (loadButton) loadButton.textContent = '📂 Загрузить JSON весов';
+    } catch (error) {
+      console.error('NanoCahat UI setup failed:', error);
+    }
+  });
+})();
+</script>
+</body>
+</html>
