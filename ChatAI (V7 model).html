@@ -1,0 +1,1096 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Чат-бот v7 — обучение с нуля</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #0f1115; color: #e6e6e6;
+    margin: 0; padding: 16px;
+    display: flex; gap: 16px; height: 100vh; overflow: hidden;
+  }
+  .panel { background: #181b22; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; min-height: 0; }
+  #chat-panel { flex: 1; }
+  #train-panel { width: 460px; }
+
+  #messages { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .msg { padding: 8px 12px; border-radius: 10px; max-width: 78%; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
+  .user { background: #2563eb; align-self: flex-end; }
+  .bot  { background: #2a2f3a; align-self: flex-start; }
+  .sys  { background: transparent; color: #6b7280; align-self: center; font-size: 12px; font-style: italic; }
+
+  .input-row { display: flex; gap: 8px; margin-top: 8px; }
+  input, textarea, button {
+    font: inherit; background: #232834; color: #e6e6e6;
+    border: 1px solid #333a48; border-radius: 8px; padding: 8px 10px;
+  }
+  input, textarea { flex: 1; resize: vertical; }
+  textarea { min-height: 80px; font-family: monospace; font-size: 13px; }
+  button { cursor: pointer; background: #2563eb; border: none; white-space: nowrap; }
+  button:hover:not(:disabled) { filter: brightness(1.15); }
+  button:disabled { opacity: .5; cursor: wait; }
+  button.secondary { background: #374151; }
+  button.danger { background: #b91c1c; }
+  button.green { background: #059669; }
+
+  h3 { margin: 0 0 10px; font-size: 14px; color: #9ca3af; font-weight: 600; }
+  .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .row > button { flex: 1; min-width: 90px; }
+
+  #log { font-family: monospace; font-size: 12px; color: #9ca3af; overflow-y: auto;
+         background: #0d0f13; border-radius: 8px; padding: 8px; flex: 1; min-height: 80px; }
+  #log div { margin-bottom: 3px; line-height: 1.3; }
+  .info { font-size: 12px; color: #6b7280; margin: 8px 0; display: flex; gap: 14px; flex-wrap: wrap; }
+  .status { font-size: 12px; color: #9ca3af; padding: 6px 10px; background: #0d0f13; border-radius: 6px; margin-bottom: 8px; }
+  .status.ready { color: #10b981; }
+  .status.busy { color: #f59e0b; }
+  .status.sync { color: #60a5fa; }
+
+  #progress-wrap { height: 4px; background: #232834; border-radius: 2px; overflow: hidden; margin: 8px 0; display: none; }
+  #progress-wrap.active { display: block; }
+  #progress-bar { height: 100%; background: #2563eb; width: 0%; transition: width 0.15s; }
+
+  .hint { font-size: 11px; color: #6b7280; line-height: 1.5; margin-top: 4px; }
+  .file-info { font-size: 11px; color: #10b981; font-family: monospace; margin-top: 6px; word-break: break-all; }
+  .autosave-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9ca3af; margin: 8px 0; }
+  .autosave-toggle input { flex: 0 0 auto; width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+
+<div id="chat-panel" class="panel">
+  <div id="status-bar" class="status">Модель не обучена. Добавь пары справа и нажми «Обучить».</div>
+  <div id="messages">
+    <div class="msg sys">v7: без защиты и без встроенных примеров. Учи с нуля.</div>
+  </div>
+  <div class="input-row">
+    <input id="user-input" placeholder="Напиши сообщение..." autocomplete="off">
+    <button id="send-btn">Отправить</button>
+    <button id="reset-btn" class="secondary">Сброс</button>
+  </div>
+</div>
+
+<div id="train-panel" class="panel">
+  <h3>Файл модели</h3>
+  <div class="row">
+    <button id="connect-file-btn" class="green">🔗 Выбрать файл модели</button>
+  </div>
+  <div id="file-info" class="file-info"></div>
+  <label class="autosave-toggle">
+    <input type="checkbox" id="autosave-check" checked>
+    Автосохранение в файл (после обучения и каждые 30 сек)
+  </label>
+  <div class="row">
+    <button id="force-save-btn" class="secondary">💾 Сохранить сейчас</button>
+    <button id="disconnect-btn" class="danger">🔌 Отключить файл</button>
+  </div>
+  <div class="hint" id="fs-hint"></div>
+
+  <h3 style="margin-top:12px">Обучение на парах</h3>
+  <textarea id="train-input" placeholder="Каждая строка — пара через | :
+
+привет | Привет! Чем помочь?
+как дела | Отлично. А у тебя?
+что такое нейросеть | Это модель, которая учится на примерах."></textarea>
+  <div class="row">
+    <button id="add-pair">+ Добавить пары</button>
+    <button id="clear-pairs" class="danger">✕ Очистить пары</button>
+  </div>
+  <div class="row">
+    <button id="train-btn">Обучить (30 эпох)</button>
+    <button id="stop-btn" class="danger" disabled>⏹ Стоп</button>
+  </div>
+
+  <div id="progress-wrap"><div id="progress-bar"></div></div>
+  <div class="info">
+    <span>Пар: <b id="pair-count">0</b></span>
+    <span>Loss: <b id="loss-display">—</b></span>
+    <span>Слов: <b id="vocab-display">—</b></span>
+  </div>
+
+  <h3 style="margin-top:4px">Лог</h3>
+  <div id="log"></div>
+</div>
+
+<script>
+// ============================================================
+// 1. СЛОВЕСНЫЙ ТОКЕНИЗАТОР
+// ============================================================
+class WordTokenizer {
+  constructor() {
+    this.vocab = []; this.stoi = new Map(); this.itos = new Map();
+    this.unkId = 0; this.padId = 1; this.bosId = 2; this.eosId = 3;
+  }
+  _init() {
+    this.vocab = ['<unk>', '<pad>', '<bos>', '<eos>'];
+    this.stoi = new Map(this.vocab.map((v, i) => [v, i]));
+    this.itos = new Map(this.vocab.map((v, i) => [i, v]));
+    this.unkId = 0; this.padId = 1; this.bosId = 2; this.eosId = 3;
+  }
+  _addToken(tok) {
+    if (this.stoi.has(tok)) return this.stoi.get(tok);
+    const id = this.vocab.length;
+    this.vocab.push(tok); this.stoi.set(tok, id); this.itos.set(id, tok);
+    return id;
+  }
+  _tokenize(text) {
+    const tokens = [];
+    const re = /[А-Яа-яЁёA-Za-z0-9]+|[.,!?;:—–\-()«»"']|<sep>/g;
+    let m;
+    while ((m = re.exec(text)) !== null) tokens.push(m[0]);
+    return tokens;
+  }
+  fit(corpus) {
+    this._init();
+    this._addToken('<sep>');
+    for (const text of corpus)
+      for (const tok of this._tokenize(text))
+        this._addToken(tok.toLowerCase());
+    return this;
+  }
+  addWordsFrom(text) {
+    let added = 0;
+    for (const tok of this._tokenize(text)) {
+      if (!this.stoi.has(tok.toLowerCase())) { this._addToken(tok.toLowerCase()); added++; }
+    }
+    return added;
+  }
+  encode(text, addSpecial = true) {
+    const ids = [];
+    for (const tok of this._tokenize(text)) {
+      const id = this.stoi.get(tok.toLowerCase());
+      ids.push(id !== undefined ? id : this.unkId);
+    }
+    if (addSpecial) return [this.bosId, ...ids, this.eosId];
+    return ids;
+  }
+  decode(ids) {
+    const out = [];
+    for (const id of ids) {
+      if (id === this.bosId || id === this.eosId || id === this.padId) continue;
+      if (id === this.unkId) continue;
+      const t = this.itos.get(id);
+      if (t !== undefined && t !== '<sep>') out.push(t);
+    }
+    let text = '';
+    const noSpaceBefore = new Set(['.', ',', '!', '?', ';', ':', '—', '–', ')', '»', '"', "'"]);
+    const noSpaceAfter = new Set(['(', '«', '"', "'"]);
+    for (let i = 0; i < out.length; i++) {
+      const tok = out[i];
+      const prev = out[i - 1];
+      if (i === 0) { text += tok; continue; }
+      if (noSpaceBefore.has(tok)) text += tok;
+      else if (noSpaceAfter.has(prev)) text += tok;
+      else text += ' ' + tok;
+    }
+    return text;
+  }
+  get size() { return this.vocab.length; }
+  toJSON() { return { vocab: this.vocab }; }
+  static fromJSON(obj) {
+    const t = new WordTokenizer();
+    t.vocab = obj.vocab;
+    t.stoi = new Map(t.vocab.map((v, i) => [v, i]));
+    t.itos = new Map(t.vocab.map((v, i) => [i, v]));
+    t.unkId = t.stoi.get('<unk>') ?? 0;
+    t.padId = t.stoi.get('<pad>') ?? 1;
+    t.bosId = t.stoi.get('<bos>') ?? 2;
+    t.eosId = t.stoi.get('<eos>') ?? 3;
+    return t;
+  }
+}
+
+// ============================================================
+// 2. МАТРИЦЫ
+// ============================================================
+class Mat {
+  constructor(rows, cols, data = null) {
+    this.rows = rows; this.cols = cols;
+    this.data = data || new Float32Array(rows * cols);
+  }
+  static rand(rows, cols, scale = 0.02) {
+    const m = new Mat(rows, cols);
+    for (let i = 0; i < m.data.length; i++) m.data[i] = (Math.random() * 2 - 1) * scale;
+    return m;
+  }
+  static zeros(rows, cols) { return new Mat(rows, cols); }
+}
+function matmul(A, B) {
+  const n = A.rows, m = A.cols, p = B.cols;
+  const C = new Mat(n, p);
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < m; k++) {
+      const a = A.data[i * m + k];
+      if (a === 0) continue;
+      for (let j = 0; j < p; j++) C.data[i * p + j] += a * B.data[k * p + j];
+    }
+  }
+  return C;
+}
+function addBias(X, b) {
+  const out = new Mat(X.rows, X.cols, X.data.slice());
+  for (let i = 0; i < out.rows; i++)
+    for (let j = 0; j < out.cols; j++)
+      out.data[i * out.cols + j] += b.data[j];
+  return out;
+}
+function layernorm(X, eps = 1e-5) {
+  const out = new Mat(X.rows, X.cols);
+  for (let i = 0; i < X.rows; i++) {
+    let mean = 0;
+    for (let j = 0; j < X.cols; j++) mean += X.data[i * X.cols + j];
+    mean /= X.cols;
+    let varSum = 0;
+    for (let j = 0; j < X.cols; j++) { const d = X.data[i * X.cols + j] - mean; varSum += d * d; }
+    const std = Math.sqrt(varSum / X.cols + eps);
+    for (let j = 0; j < X.cols; j++)
+      out.data[i * X.cols + j] = (X.data[i * X.cols + j] - mean) / std;
+  }
+  return out;
+}
+function softmaxRow(arr, start, len) {
+  let max = -Infinity;
+  for (let i = 0; i < len; i++) if (arr[start + i] > max) max = arr[start + i];
+  let sum = 0;
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) { out[i] = Math.exp(arr[start + i] - max); sum += out[i]; }
+  for (let i = 0; i < len; i++) out[i] /= sum;
+  return out;
+}
+function gelu(x) { return 0.5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x * x * x))); }
+function geluGrad(x) {
+  const c = Math.sqrt(2 / Math.PI);
+  const t = Math.tanh(c * (x + 0.044715 * x * x * x));
+  const dt = c * (1 + 3 * 0.044715 * x * x) * (1 - t * t);
+  return 0.5 * (1 + t) + 0.5 * x * dt;
+}
+
+// ============================================================
+// 3. ТРАНСФОРМЕР
+// ============================================================
+class TransformerBlock {
+  constructor(dModel, nHeads, dFF) {
+    this.dModel = dModel; this.nHeads = nHeads; this.dHead = dModel / nHeads; this.dFF = dFF;
+    const D = dModel;
+    this.Wq = Mat.rand(D, D); this.bq = new Mat(1, D);
+    this.Wk = Mat.rand(D, D); this.bk = new Mat(1, D);
+    this.Wv = Mat.rand(D, D); this.bv = new Mat(1, D);
+    this.Wo = Mat.rand(D, D); this.bo = new Mat(1, D);
+    this.W1 = Mat.rand(D, dFF, 0.02); this.b1 = new Mat(1, dFF);
+    this.W2 = Mat.rand(dFF, D, 0.02); this.b2 = new Mat(1, D);
+  }
+  getParams() { return ['Wq','bq','Wk','bk','Wv','bv','Wo','bo','W1','b1','W2','b2']; }
+}
+
+class Transformer {
+  constructor(vocabSize, dModel = 96, nHeads = 6, dFF = 192, nLayers = 2, maxLen = 200) {
+    if (dModel % nHeads !== 0) throw new Error('dModel % nHeads != 0');
+    this.vocabSize = vocabSize; this.dModel = dModel;
+    this.nHeads = nHeads; this.dHead = dModel / nHeads;
+    this.dFF = dFF; this.nLayers = nLayers; this.maxLen = maxLen;
+    this.tokenEmb = Mat.rand(vocabSize, dModel, 0.02);
+    this.posEmb = Mat.rand(maxLen, dModel, 0.02);
+    this.blocks = [];
+    for (let i = 0; i < nLayers; i++) this.blocks.push(new TransformerBlock(dModel, nHeads, dFF));
+    this.Wlm = Mat.rand(dModel, vocabSize, 0.02);
+    this.blm = new Mat(1, vocabSize);
+    this._adam = null;
+    this._cache = null;
+  }
+
+  forward(tokenIds) {
+    const T = tokenIds.length, D = this.dModel;
+    const X0 = new Mat(T, D);
+    for (let t = 0; t < T; t++)
+      for (let j = 0; j < D; j++)
+        X0.data[t * D + j] = this.tokenEmb.data[tokenIds[t] * D + j] + this.posEmb.data[t * D + j];
+    const layerCaches = [];
+    let X = X0;
+    for (let L = 0; L < this.nLayers; L++) {
+      const block = this.blocks[L];
+      const H1 = layernorm(X);
+      const Q = addBias(matmul(H1, block.Wq), block.bq);
+      const K = addBias(matmul(H1, block.Wk), block.bk);
+      const V = addBias(matmul(H1, block.Wv), block.bv);
+      const dh = this.dHead;
+      const attnOut = new Mat(T, D);
+      const attnWeights = [];
+      for (let h = 0; h < this.nHeads; h++) {
+        const off = h * dh;
+        const scores = new Float32Array(T * T);
+        const scale = 1 / Math.sqrt(dh);
+        for (let i = 0; i < T; i++)
+          for (let j = 0; j < T; j++) {
+            let s = 0;
+            for (let d = 0; d < dh; d++) s += Q.data[i * D + off + d] * K.data[j * D + off + d];
+            scores[i * T + j] = s * scale;
+          }
+        for (let i = 0; i < T; i++) for (let j = i + 1; j < T; j++) scores[i * T + j] = -1e9;
+        const probs = new Float32Array(T * T);
+        for (let i = 0; i < T; i++) probs.set(softmaxRow(scores, i * T, T), i * T);
+        attnWeights.push(probs);
+        for (let i = 0; i < T; i++)
+          for (let d = 0; d < dh; d++) {
+            let s = 0;
+            for (let j = 0; j < T; j++) s += probs[i * T + j] * V.data[j * D + off + d];
+            attnOut.data[i * D + off + d] = s;
+          }
+      }
+      const attnProj = addBias(matmul(attnOut, block.Wo), block.bo);
+      const X2 = new Mat(T, D);
+      for (let i = 0; i < X.data.length; i++) X2.data[i] = X.data[i] + attnProj.data[i];
+      const H2 = layernorm(X2);
+      const F1 = addBias(matmul(H2, block.W1), block.b1);
+      const G = new Mat(T, this.dFF);
+      for (let i = 0; i < G.data.length; i++) G.data[i] = gelu(F1.data[i]);
+      const F2 = addBias(matmul(G, block.W2), block.b2);
+      const X3 = new Mat(T, D);
+      for (let i = 0; i < X2.data.length; i++) X3.data[i] = X2.data[i] + F2.data[i];
+      layerCaches.push({ X_in: X, H1, Q, K, V, attnWeights, attnOut, attnProj, X2, H2, F1, G, F2, X3 });
+      X = X3;
+    }
+    const Hfinal = layernorm(X);
+    const logits = addBias(matmul(Hfinal, this.Wlm), this.blm);
+    this._cache = { tokenIds, T, X0, layerCaches, Xfinal: X, Hfinal, logits };
+    return logits;
+  }
+
+  _lnBackward(dY, X_in, eps = 1e-5) {
+    const dX = new Mat(X_in.rows, X_in.cols);
+    for (let i = 0; i < X_in.rows; i++) {
+      let mean = 0;
+      for (let j = 0; j < X_in.cols; j++) mean += X_in.data[i * X_in.cols + j];
+      mean /= X_in.cols;
+      let varSum = 0;
+      for (let j = 0; j < X_in.cols; j++) { const d = X_in.data[i * X_in.cols + j] - mean; varSum += d * d; }
+      const std = Math.sqrt(varSum / X_in.cols + eps);
+      const inv = 1 / std;
+      let sumDY = 0, sumDYd = 0;
+      for (let j = 0; j < X_in.cols; j++) {
+        const xh = X_in.data[i * X_in.cols + j] - mean;
+        const dy = dY.data[i * X_in.cols + j];
+        sumDY += dy; sumDYd += dy * xh;
+      }
+      for (let j = 0; j < X_in.cols; j++) {
+        const xh = X_in.data[i * X_in.cols + j] - mean;
+        const dy = dY.data[i * X_in.cols + j];
+        const N = X_in.cols;
+        dX.data[i * X_in.cols + j] = inv * (dy - sumDY / N - xh * sumDYd / (N * std * std));
+      }
+    }
+    return dX;
+  }
+
+  trainStep(tokenIds, targets, lr = 3e-4) {
+    const logits = this.forward(tokenIds);
+    const T = tokenIds.length, V = this.vocabSize, D = this.dModel;
+    const c = this._cache;
+    const probs = new Mat(T, V);
+    let loss = 0;
+    for (let t = 0; t < T; t++) {
+      const p = softmaxRow(logits.data, t * V, V);
+      probs.data.set(p, t * V);
+      loss += -Math.log(Math.max(p[targets[t]], 1e-9));
+    }
+    loss /= T;
+    const dLogits = new Mat(T, V);
+    for (let t = 0; t < T; t++)
+      for (let v = 0; v < V; v++)
+        dLogits.data[t * V + v] = (probs.data[t * V + v] - (targets[t] === v ? 1 : 0)) / T;
+
+    const grads = {};
+    const zero = m => Mat.zeros(m.rows, m.cols);
+    grads.tokenEmb = zero(this.tokenEmb); grads.posEmb = zero(this.posEmb);
+    grads.Wlm = zero(this.Wlm); grads.blm = zero(this.blm);
+    for (let L = 0; L < this.nLayers; L++) {
+      const b = this.blocks[L]; const g = {};
+      for (const p of b.getParams()) g[p] = zero(b[p]);
+      grads[`block${L}`] = g;
+    }
+
+    for (let i = 0; i < D; i++)
+      for (let j = 0; j < V; j++) {
+        let s = 0;
+        for (let t = 0; t < T; t++) s += c.Hfinal.data[t * D + i] * dLogits.data[t * V + j];
+        grads.Wlm.data[i * V + j] = s;
+      }
+    for (let j = 0; j < V; j++) {
+      let s = 0;
+      for (let t = 0; t < T; t++) s += dLogits.data[t * V + j];
+      grads.blm.data[j] = s;
+    }
+    const dHfinal = new Mat(T, D);
+    for (let t = 0; t < T; t++)
+      for (let i = 0; i < D; i++) {
+        let s = 0;
+        for (let j = 0; j < V; j++) s += dLogits.data[t * V + j] * this.Wlm.data[i * V + j];
+        dHfinal.data[t * D + i] = s;
+      }
+    let dX = this._lnBackward(dHfinal, c.Xfinal);
+
+    for (let L = this.nLayers - 1; L >= 0; L--) {
+      const block = this.blocks[L];
+      const lc = c.layerCaches[L];
+      const g = grads[`block${L}`];
+      const dF2 = dX;
+      for (let i = 0; i < this.dFF; i++)
+        for (let j = 0; j < D; j++) {
+          let s = 0;
+          for (let t = 0; t < T; t++) s += lc.G.data[t * this.dFF + i] * dF2.data[t * D + j];
+          g.W2.data[i * D + j] = s;
+        }
+      for (let j = 0; j < D; j++) {
+        let s = 0;
+        for (let t = 0; t < T; t++) s += dF2.data[t * D + j];
+        g.b2.data[j] = s;
+      }
+      const dG = new Mat(T, this.dFF);
+      for (let t = 0; t < T; t++)
+        for (let i = 0; i < this.dFF; i++) {
+          let s = 0;
+          for (let j = 0; j < D; j++) s += dF2.data[t * D + j] * block.W2.data[i * D + j];
+          dG.data[t * this.dFF + i] = s;
+        }
+      const dF1 = new Mat(T, this.dFF);
+      for (let i = 0; i < dF1.data.length; i++) dF1.data[i] = dG.data[i] * geluGrad(lc.F1.data[i]);
+      for (let i = 0; i < D; i++)
+        for (let j = 0; j < this.dFF; j++) {
+          let s = 0;
+          for (let t = 0; t < T; t++) s += lc.H2.data[t * D + i] * dF1.data[t * this.dFF + j];
+          g.W1.data[i * this.dFF + j] = s;
+        }
+      for (let j = 0; j < this.dFF; j++) {
+        let s = 0;
+        for (let t = 0; t < T; t++) s += dF1.data[t * this.dFF + j];
+        g.b1.data[j] = s;
+      }
+      const dH2 = new Mat(T, D);
+      for (let t = 0; t < T; t++)
+        for (let i = 0; i < D; i++) {
+          let s = 0;
+          for (let j = 0; j < this.dFF; j++) s += dF1.data[t * this.dFF + j] * block.W1.data[i * this.dFF + j];
+          dH2.data[t * D + i] = s;
+        }
+      const dX2a = this._lnBackward(dH2, lc.X2);
+      const dX2 = new Mat(T, D);
+      for (let i = 0; i < dX2.data.length; i++) dX2.data[i] = dX2a.data[i] + dF2.data[i];
+
+      for (let i = 0; i < D; i++)
+        for (let j = 0; j < D; j++) {
+          let s = 0;
+          for (let t = 0; t < T; t++) s += lc.attnOut.data[t * D + i] * dX2.data[t * D + j];
+          g.Wo.data[i * D + j] = s;
+        }
+      for (let j = 0; j < D; j++) {
+        let s = 0;
+        for (let t = 0; t < T; t++) s += dX2.data[t * D + j];
+        g.bo.data[j] = s;
+      }
+      const dAttnOut = new Mat(T, D);
+      for (let t = 0; t < T; t++)
+        for (let i = 0; i < D; i++) {
+          let s = 0;
+          for (let j = 0; j < D; j++) s += dX2.data[t * D + j] * block.Wo.data[i * D + j];
+          dAttnOut.data[t * D + i] = s;
+        }
+
+      const dQm = new Mat(T, D), dKm = new Mat(T, D), dVm = new Mat(T, D);
+      const dh = this.dHead;
+      for (let h = 0; h < this.nHeads; h++) {
+        const off = h * dh;
+        const probsH = lc.attnWeights[h];
+        for (let i = 0; i < T; i++)
+          for (let j = 0; j < T; j++) {
+            const p = probsH[i * T + j];
+            if (p < 1e-8) continue;
+            for (let d = 0; d < dh; d++) dVm.data[j * D + off + d] += p * dAttnOut.data[i * D + off + d];
+          }
+        const dProbs = new Float32Array(T * T);
+        for (let i = 0; i < T; i++)
+          for (let j = 0; j < T; j++) {
+            let s = 0;
+            for (let d = 0; d < dh; d++) s += dAttnOut.data[i * D + off + d] * lc.V.data[j * D + off + d];
+            dProbs[i * T + j] = s;
+          }
+        const dScores = new Float32Array(T * T);
+        for (let i = 0; i < T; i++) {
+          let dot = 0;
+          for (let j = 0; j < T; j++) dot += probsH[i * T + j] * dProbs[i * T + j];
+          for (let j = 0; j < T; j++) dScores[i * T + j] = probsH[i * T + j] * (dProbs[i * T + j] - dot);
+        }
+        const scale = 1 / Math.sqrt(dh);
+        for (let i = 0; i < T; i++)
+          for (let j = 0; j < T; j++) {
+            const ds = dScores[i * T + j] * scale;
+            if (ds === 0) continue;
+            for (let d = 0; d < dh; d++) {
+              dQm.data[i * D + off + d] += ds * lc.K.data[j * D + off + d];
+              dKm.data[j * D + off + d] += ds * lc.Q.data[i * D + off + d];
+            }
+          }
+      }
+      const backproj = (dOut, W, dW, db, Hin) => {
+        for (let i = 0; i < Hin.cols; i++)
+          for (let j = 0; j < dOut.cols; j++) {
+            let s = 0;
+            for (let t = 0; t < T; t++) s += Hin.data[t * Hin.cols + i] * dOut.data[t * dOut.cols + j];
+            dW.data[i * dOut.cols + j] = s;
+          }
+        for (let j = 0; j < dOut.cols; j++) {
+          let s = 0;
+          for (let t = 0; t < T; t++) s += dOut.data[t * dOut.cols + j];
+          db.data[j] = s;
+        }
+        const dHin = new Mat(T, Hin.cols);
+        for (let t = 0; t < T; t++)
+          for (let i = 0; i < Hin.cols; i++) {
+            let s = 0;
+            for (let j = 0; j < dOut.cols; j++) s += dOut.data[t * dOut.cols + j] * W.data[i * dOut.cols + j];
+            dHin.data[t * Hin.cols + i] = s;
+          }
+        return dHin;
+      };
+      const dH1q = backproj(dQm, block.Wq, g.Wq, g.bq, lc.H1);
+      const dH1k = backproj(dKm, block.Wk, g.Wk, g.bk, lc.H1);
+      const dH1v = backproj(dVm, block.Wv, g.Wv, g.bv, lc.H1);
+      const dH1 = new Mat(T, D);
+      for (let i = 0; i < dH1.data.length; i++) dH1.data[i] = dH1q.data[i] + dH1k.data[i] + dH1v.data[i];
+      const dXin = this._lnBackward(dH1, lc.X_in);
+      const dXnew = new Mat(T, D);
+      for (let i = 0; i < dXnew.data.length; i++) dXnew.data[i] = dXin.data[i] + dX2.data[i];
+      dX = dXnew;
+    }
+
+    for (let t = 0; t < T; t++)
+      for (let j = 0; j < D; j++) {
+        grads.tokenEmb.data[c.tokenIds[t] * D + j] += dX.data[t * D + j];
+        grads.posEmb.data[t * D + j] += dX.data[t * D + j];
+      }
+
+    if (!this._adam) {
+      this._adam = {};
+      const initA = (name, mat) => this._adam[name] = {
+        m: new Float32Array(mat.data.length),
+        v: new Float32Array(mat.data.length), t: 0
+      };
+      initA('tokenEmb', this.tokenEmb); initA('posEmb', this.posEmb);
+      initA('Wlm', this.Wlm); initA('blm', this.blm);
+      for (let L = 0; L < this.nLayers; L++) {
+        const b = this.blocks[L];
+        for (const p of b.getParams()) initA(`block${L}.${p}`, b[p]);
+      }
+    }
+    const beta1 = 0.9, beta2 = 0.999, eps = 1e-8;
+    const applyA = (name, mat, grad) => {
+      const A = this._adam[name]; if (!A) return;
+      A.t++;
+      const bc1 = 1 - Math.pow(beta1, A.t);
+      const bc2 = 1 - Math.pow(beta2, A.t);
+      for (let i = 0; i < mat.data.length; i++) {
+        A.m[i] = beta1 * A.m[i] + (1 - beta1) * grad.data[i];
+        A.v[i] = beta2 * A.v[i] + (1 - beta2) * grad.data[i] * grad.data[i];
+        mat.data[i] -= lr * (A.m[i] / bc1) / (Math.sqrt(A.v[i] / bc2) + eps);
+      }
+    };
+    applyA('tokenEmb', this.tokenEmb, grads.tokenEmb);
+    applyA('posEmb', this.posEmb, grads.posEmb);
+    applyA('Wlm', this.Wlm, grads.Wlm);
+    applyA('blm', this.blm, grads.blm);
+    for (let L = 0; L < this.nLayers; L++) {
+      const b = this.blocks[L]; const g = grads[`block${L}`];
+      for (const p of b.getParams()) applyA(`block${L}.${p}`, b[p], g[p]);
+    }
+    return loss;
+  }
+
+  generate(promptIds, maxNew = 40, temperature = 0.6, topK = 12, repetitionPenalty = 1.4) {
+    let ids = promptIds.slice();
+    const generated = [];
+    for (let step = 0; step < maxNew; step++) {
+      const ctx = ids.slice(-this.maxLen);
+      const logits = this.forward(ctx);
+      const T = ctx.length, V = this.vocabSize;
+      const last = new Float32Array(V);
+      const counts = new Map();
+      for (const id of ctx.slice(-20)) counts.set(id, (counts.get(id) || 0) + 1);
+      for (let v = 0; v < V; v++) {
+        let l = logits.data[(T - 1) * V + v] / temperature;
+        const cnt = counts.get(v) || 0;
+        if (cnt > 0) l -= Math.log(repetitionPenalty) * cnt;
+        last[v] = l;
+      }
+      const idx = Array.from({ length: V }, (_, i) => i);
+      idx.sort((a, b) => last[b] - last[a]);
+      const keep = idx.slice(0, topK);
+      let max = -Infinity;
+      for (const i of keep) if (last[i] > max) max = last[i];
+      let sum = 0;
+      const p = new Float32Array(keep.length);
+      for (let i = 0; i < keep.length; i++) { p[i] = Math.exp(last[keep[i]] - max); sum += p[i]; }
+      let r = Math.random() * sum;
+      let pick = keep[0];
+      for (let i = 0; i < keep.length; i++) { r -= p[i]; if (r <= 0) { pick = keep[i]; break; } }
+      ids.push(pick);
+      generated.push(pick);
+      if (pick === 3) break;
+    }
+    return { ids, generated };
+  }
+
+  _quantize(mat) {
+    let maxAbs = 0;
+    for (let i = 0; i < mat.data.length; i++) {
+      const a = Math.abs(mat.data[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    const scale = maxAbs > 0 ? maxAbs / 127 : 1;
+    const bytes = new Uint8Array(mat.data.length);
+    for (let i = 0; i < mat.data.length; i++) bytes[i] = Math.round(mat.data[i] / scale) + 128;
+    return { rows: mat.rows, cols: mat.cols, scale, data: Array.from(bytes) };
+  }
+  static _dequantize(obj) {
+    const mat = new Mat(obj.rows, obj.cols);
+    const { scale, data } = obj;
+    for (let i = 0; i < data.length; i++) mat.data[i] = (data[i] - 128) * scale;
+    return mat;
+  }
+
+  toJSONCompressed() {
+    const out = {
+      version: 7, compressed: true,
+      vocabSize: this.vocabSize, dModel: this.dModel, nHeads: this.nHeads,
+      dFF: this.dFF, nLayers: this.nLayers, maxLen: this.maxLen,
+      tokenEmb: this._quantize(this.tokenEmb),
+      posEmb: this._quantize(this.posEmb),
+      Wlm: this._quantize(this.Wlm),
+      blm: this._quantize(this.blm),
+      blocks: []
+    };
+    for (const b of this.blocks) {
+      const bo = {};
+      for (const p of b.getParams()) bo[p] = this._quantize(b[p]);
+      out.blocks.push(bo);
+    }
+    return out;
+  }
+  static fromJSON(obj) {
+    const m = new Transformer(obj.vocabSize, obj.dModel, obj.nHeads, obj.dFF, obj.nLayers, obj.maxLen);
+    m.tokenEmb = Transformer._dequantize(obj.tokenEmb);
+    m.posEmb = Transformer._dequantize(obj.posEmb);
+    m.Wlm = Transformer._dequantize(obj.Wlm);
+    m.blm = Transformer._dequantize(obj.blm);
+    for (let L = 0; L < m.nLayers; L++) {
+      const b = m.blocks[L];
+      for (const p of b.getParams()) b[p] = Transformer._dequantize(obj.blocks[L][p]);
+    }
+    return m;
+  }
+}
+
+// ============================================================
+// 4. IndexedDB для хранения fileHandle
+// ============================================================
+const HANDLE_DB = 'chatbot_v7_handles';
+const HANDLE_STORE = 'handles';
+
+function openHandleDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(HANDLE_DB, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(HANDLE_STORE)) {
+        req.result.createObjectStore(HANDLE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function saveHandleToIDB(handle) {
+  const db = await openHandleDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HANDLE_STORE, 'readwrite');
+    tx.objectStore(HANDLE_STORE).put(handle, 'modelFile');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function loadHandleFromIDB() {
+  const db = await openHandleDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HANDLE_STORE, 'readonly');
+    const req = tx.objectStore(HANDLE_STORE).get('modelFile');
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function clearHandleFromIDB() {
+  const db = await openHandleDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HANDLE_STORE, 'readwrite');
+    tx.objectStore(HANDLE_STORE).delete('modelFile');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// ============================================================
+// 5. ПРИЛОЖЕНИЕ
+// ============================================================
+let tokenizer = null;
+let model = null;
+let fileHandle = null;
+let autoSaveEnabled = true;
+let saveTimer = null;
+let lastSavedJson = null;
+let stopRequested = false;
+let isTraining = false;
+const history = [];
+const trainingPairs = [];
+const MAX_CTX = 180;
+
+const $ = id => document.getElementById(id);
+
+function log(msg) {
+  const el = $('log');
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+  while (el.children.length > 300) el.removeChild(el.firstChild);
+}
+function setStatus(msg, cls = '') { const el = $('status-bar'); el.textContent = msg; el.className = 'status ' + cls; }
+function addMessage(role, text) {
+  const el = document.createElement('div');
+  el.className = `msg ${role}`; el.textContent = text;
+  $('messages').appendChild(el);
+  $('messages').scrollTop = 999999;
+}
+function updateCounters() {
+  $('pair-count').textContent = trainingPairs.length;
+  $('vocab-display').textContent = tokenizer ? tokenizer.size : '—';
+}
+
+// ---------- Сериализация ----------
+function serializeAll() {
+  return JSON.stringify({
+    version: 7,
+    tokenizer: tokenizer.toJSON(),
+    model: model.toJSONCompressed(),
+    trainingPairs,
+    history,
+    savedAt: Date.now()
+  });
+}
+function deserializeAll(json) {
+  const data = JSON.parse(json);
+  tokenizer = WordTokenizer.fromJSON(data.tokenizer);
+  model = Transformer.fromJSON(data.model);
+  trainingPairs.length = 0;
+  trainingPairs.push(...(data.trainingPairs || []));
+  history.length = 0;
+  history.push(...(data.history || []));
+  $('messages').innerHTML = '';
+  for (const h of history) addMessage(h.role, h.text);
+  updateCounters();
+}
+
+// ---------- Автосохранение ----------
+async function doSaveFile(reason = '') {
+  if (!model || !tokenizer) return;
+  if (!fileHandle) { log('Нет файла для сохранения.'); return; }
+  try {
+    const json = serializeAll();
+    if (json === lastSavedJson) return;
+    const writable = await fileHandle.createWritable();
+    await writable.write(json);
+    await writable.close();
+    lastSavedJson = json;
+    const sizeMB = (json.length / 1024 / 1024).toFixed(2);
+    setStatus(`Синхронизировано с ${fileHandle.name} (${sizeMB} МБ)`, 'sync');
+    if (reason) log(`💾 Сохранено в файл (${reason})`);
+  } catch (e) {
+    log('Ошибка автосохранения: ' + e.message);
+  }
+}
+
+function scheduleSave(reason = '') {
+  if (!autoSaveEnabled || !fileHandle || !model) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => doSaveFile(reason), 500);
+}
+
+setInterval(() => {
+  if (autoSaveEnabled && fileHandle && model) doSaveFile('');
+}, 30000);
+
+// ---------- Привязка файла ----------
+async function connectFile() {
+  if (!('showSaveFilePicker' in window)) {
+    log('Браузер не поддерживает File System Access API. Используй Chrome/Edge.');
+    return;
+  }
+  try {
+    let handle;
+    try {
+      const [picked] = await window.showOpenFilePicker({
+        types: [{ description: 'Модель чат-бота', accept: { 'application/json': ['.json', '.chatbot'] } }],
+        multiple: false
+      });
+      handle = picked;
+      const file = await handle.getFile();
+      const text = await file.text();
+      if (text.trim()) {
+        try {
+          deserializeAll(text);
+          log(`📂 Загружено из "${handle.name}" (слов ${tokenizer.size}, пар ${trainingPairs.length})`);
+          setStatus(`Файл "${handle.name}" подключён`, 'ready');
+        } catch (e) {
+          log('Файл пустой или битый — начинаем с нуля в этом файле.');
+        }
+      }
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        handle = await window.showSaveFilePicker({
+          suggestedName: `chatbot-model-${Date.now()}.json`,
+          types: [{ description: 'Модель чат-бота', accept: { 'application/json': ['.json'] } }]
+        });
+        log(`📄 Создан новый файл "${handle.name}".`);
+      } else {
+        throw e;
+      }
+    }
+    fileHandle = handle;
+    await saveHandleToIDB(handle);
+    updateFileInfo();
+    await doSaveFile('при подключении');
+  } catch (e) {
+    if (e.name !== 'AbortError') log('Ошибка подключения файла: ' + e.message);
+  }
+}
+
+async function reconnectPreviousFile() {
+  try {
+    const handle = await loadHandleFromIDB();
+    if (!handle) return false;
+    const perm = await handle.queryPermission({ mode: 'readwrite' });
+    if (perm === 'granted') {
+      fileHandle = handle;
+      const file = await handle.getFile();
+      const text = await file.text();
+      if (text.trim()) {
+        deserializeAll(text);
+        log(`📂 Автозагружено из "${handle.name}"`);
+        setStatus(`Файл "${handle.name}" подключён`, 'ready');
+      }
+      updateFileInfo();
+      return true;
+    }
+    log(`Файл "${handle.name}" найден. Нажми «🔗 Выбрать файл», чтобы разрешить доступ.`);
+    return false;
+  } catch (e) {
+    log('Не удалось восстановить файл: ' + e.message);
+    return false;
+  }
+}
+
+function updateFileInfo() {
+  $('file-info').textContent = fileHandle ? `📄 ${fileHandle.name}` : 'Файл не подключён';
+}
+
+async function disconnectFile() {
+  fileHandle = null;
+  await clearHandleFromIDB();
+  updateFileInfo();
+  log('🔌 Файл отключён. Автосохранение остановлено.');
+  setStatus('Файл отключён', '');
+}
+
+// ============================================================
+// 6. ОБУЧЕНИЕ
+// ============================================================
+function buildTrainingSamples(pairs) {
+  const samples = [];
+  for (const { q, a } of pairs) {
+    const text = `${q} <sep> ${a}`;
+    const ids = tokenizer.encode(text);
+    if (ids.length <= MAX_CTX) samples.push(ids);
+  }
+  return samples;
+}
+
+async function train(epochs = 30) {
+  if (isTraining) return;
+  if (trainingPairs.length === 0) { log('Нет пар. Добавь пары справа.'); return; }
+  isTraining = true; stopRequested = false;
+  $('train-btn').disabled = true; $('stop-btn').disabled = false;
+  $('add-pair').disabled = true;
+  setStatus('Обучение...', 'busy');
+
+  const corpus = trainingPairs.map(p => `${p.q} <sep> ${p.a}`);
+  if (!tokenizer) {
+    log('Строю словарный токенизатор...');
+    tokenizer = new WordTokenizer().fit(corpus);
+    log(`Словарь: ${tokenizer.size} слов`);
+  } else {
+    let added = 0;
+    for (const text of corpus) added += tokenizer.addWordsFrom(text);
+    if (added > 0) log(`Добавлено новых слов: ${added}`);
+  }
+
+  if (!model || model.vocabSize !== tokenizer.size) {
+    log('Создаю модель (dModel=96, heads=6, layers=2, dFF=192)...');
+    model = new Transformer(tokenizer.size, 96, 6, 192, 2, MAX_CTX);
+  }
+
+  const samples = buildTrainingSamples(trainingPairs);
+  if (samples.length === 0) {
+    log('Нет пар, помещающихся в контекст.');
+    isTraining = false; $('train-btn').disabled = false; $('stop-btn').disabled = true;
+    return;
+  }
+  log(`Обучение: ${samples.length} примеров, ${epochs} эпох`);
+
+  $('progress-wrap').classList.add('active');
+  $('progress-bar').style.width = '0%';
+  const t0 = performance.now();
+  let lastLoss = null;
+
+  for (let e = 0; e < epochs; e++) {
+    if (stopRequested) { log('⏹ Остановлено'); break; }
+    let totalLoss = 0;
+    const order = samples.map((_, i) => i).sort(() => Math.random() - 0.5);
+    for (let si = 0; si < order.length; si++) {
+      if (stopRequested) break;
+      const ids = samples[order[si]];
+      totalLoss += model.trainStep(ids.slice(0, -1), ids.slice(1), 3e-4);
+      if (si % 3 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    const avg = totalLoss / samples.length;
+    lastLoss = avg;
+    $('loss-display').textContent = avg.toFixed(4);
+    const pct = ((e + 1) / epochs * 100).toFixed(1);
+    $('progress-bar').style.width = pct + '%';
+    log(`эпоха ${e + 1}/${epochs}  loss=${avg.toFixed(4)}  [${pct}%]`);
+    await new Promise(r => setTimeout(r, 0));
+  }
+
+  const dt = ((performance.now() - t0) / 1000).toFixed(1);
+  if (lastLoss !== null) log(`✓ Готово за ${dt}s. Loss=${lastLoss.toFixed(4)}`);
+  setStatus(`Готово (слов ${tokenizer.size}, пар ${trainingPairs.length}).`, 'ready');
+  updateCounters();
+  isTraining = false;
+  $('train-btn').disabled = false; $('stop-btn').disabled = true;
+  $('add-pair').disabled = false;
+
+  scheduleSave('после обучения');
+}
+
+// ============================================================
+// 7. ГЕНЕРАЦИЯ (без защиты — пусть болтает)
+// ============================================================
+function buildPrompt(userText) {
+  let ctx = '';
+  for (const h of history.slice(-4)) ctx += `${h.text} <sep> `;
+  return `${ctx}${userText} <sep>`;
+}
+
+function respond(userText) {
+  if (!model || !tokenizer) return 'Я ещё не обучен. Добавь пары и нажми «Обучить».';
+  const prompt = buildPrompt(userText.trim());
+  let ids = tokenizer.encode(prompt);
+  if (ids.length > MAX_CTX - 40) ids = ids.slice(-(MAX_CTX - 40));
+  const { generated } = model.generate(ids, 40, 0.6, 12, 1.4);
+  let answer = tokenizer.decode(generated).replace(/\s+/g, ' ').trim();
+  answer = answer.replace(/^[.,!?;:\s]+/, '');
+  if (!answer) return '…';
+  if (!/[.!?]$/.test(answer)) answer += '.';
+  answer = answer[0].toUpperCase() + answer.slice(1);
+  return answer;
+}
+
+// ============================================================
+// 8. UI
+// ============================================================
+$('send-btn').onclick = () => {
+  const input = $('user-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  addMessage('user', text);
+  history.push({ role: 'user', text });
+  setTimeout(() => {
+    const reply = respond(text);
+    addMessage('bot', reply);
+    history.push({ role: 'bot', text: reply });
+    scheduleSave('после сообщения');
+  }, 30);
+};
+$('user-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('send-btn').click(); });
+$('reset-btn').onclick = () => {
+  history.length = 0; $('messages').innerHTML = '';
+  log('История очищена'); scheduleSave('после сброса истории');
+};
+
+$('add-pair').onclick = () => {
+  const raw = $('train-input').value;
+  if (!raw.trim()) return;
+  const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
+  let added = 0, skipped = 0;
+  for (const line of lines) {
+    const sep = line.indexOf('|');
+    if (sep < 0) { skipped++; continue; }
+    const q = line.slice(0, sep).trim();
+    const a = line.slice(sep + 1).trim();
+    if (!q || !a) { skipped++; continue; }
+    trainingPairs.push({ q, a });
+    added++;
+  }
+  $('train-input').value = '';
+  updateCounters();
+  log(`+ Пар: ${added}${skipped ? `, пропущено (без |): ${skipped}` : ''}`);
+  scheduleSave('после добавления пар');
+};
+
+$('clear-pairs').onclick = () => {
+  if (!confirm('Удалить все пары из буфера?')) return;
+  trainingPairs.length = 0;
+  updateCounters();
+  log('Все пары удалены из буфера.');
+  scheduleSave('после очистки пар');
+};
+
+$('train-btn').onclick = () => train(30);
+$('stop-btn').onclick = () => { stopRequested = true; log('Запрошена остановка...'); };
+
+$('connect-file-btn').onclick = () => connectFile();
+$('force-save-btn').onclick = () => doSaveFile('вручную');
+$('disconnect-btn').onclick = () => disconnectFile();
+$('autosave-check').onchange = (e) => {
+  autoSaveEnabled = e.target.checked;
+  log(`Автосохранение ${autoSaveEnabled ? 'включено' : 'выключено'}`);
+};
+
+// ---------- Инициализация ----------
+(async function boot() {
+  const hint = $('fs-hint');
+  if (!('showSaveFilePicker' in window)) {
+    hint.textContent = '⚠️ Браузер не поддерживает File System Access API. Используй Chrome или Edge для автосинхронизации с файлом.';
+    $('connect-file-btn').disabled = true;
+    $('force-save-btn').disabled = true;
+    $('disconnect-btn').disabled = true;
+    return;
+  }
+  hint.textContent = '✅ При первом запуске выбери файл модели. Дальше всё автоматически: чтение и запись.';
+
+  const restored = await reconnectPreviousFile();
+  if (!restored) {
+    log('Файл модели не подключён. Нажми «🔗 Выбрать файл модели».');
+  }
+  updateFileInfo();
+  updateCounters();
+})();
+</script>
+</body>
+</html>
