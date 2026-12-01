@@ -2,8 +2,8 @@ from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
-import threading, time, os, re, json, tempfile
+from torch.utils.data import Dataset, DataLoader
+import threading, time, os, re, json
 
 app = Flask(__name__, static_folder='.')
 CORS(app)
@@ -11,11 +11,10 @@ CORS(app)
 DATA_DIR = os.environ.get('CHATAI_DATA_DIR', 'data')
 MODEL_PATH = os.path.join(DATA_DIR, 'model.pt')
 PAIRS_PATH = os.path.join(DATA_DIR, 'pairs.json')
-STATE_PATH = os.path.join(DATA_DIR, 'state.json')
 os.makedirs(DATA_DIR, exist_ok=True)
 
 SPECIAL = ['<unk>', '<pad>', '<bos>', '<eos>', '<sep>']
-MAX_VOCAB = 1500
+VOCAB_SIZE = 1500
 MAX_LEN = 256
 
 
@@ -27,35 +26,36 @@ class PairDataset(Dataset):
     def __init__(self, pairs, stoi):
         self.rows = []
         for pair in pairs:
-            ids = [stoi.get(x, 0) for x in tokenize(pair['q'] + ' <sep> ' + pair['a'])]
-            ids = [2] + ids + [3]
-            if len(ids) > 2:
-                ids = ids[:MAX_LEN]
+            tokens = tokenize(pair['q'] + ' <sep> ' + pair['a'])
+            ids = [stoi.get(token, 0) for token in tokens]
+            ids = [2] + ids[:MAX_LEN - 2] + [3]
+            if len(ids) >= 2:
                 self.rows.append(torch.tensor(ids, dtype=torch.long))
+
     def __len__(self):
         return len(self.rows)
-    def __getitem__(self, i):
-        return self.rows[i]
+
+    def __getitem__(self, index):
+        return self.rows[index]
 
 
 class Transformer(nn.Module):
-    def __init__(self, vocab_size=MAX_VOCAB, d_model=128, n_heads=4, d_ff=512, n_layers=3):
+    def __init__(self):
         super().__init__()
-        self.d_model = d_model
-        self.n_heads = n_heads
-        self.n_layers = n_layers
-        self.max_len = MAX_LEN
-        self.token_embedding = nn.Embedding(vocab_size, d_model)
+        d_model, n_heads, d_ff, n_layers = 128, 4, 512, 3
+        self.token_embedding = nn.Embedding(VOCAB_SIZE, d_model)
         self.position_embedding = nn.Embedding(MAX_LEN, d_model)
-        encoder = nn.TransformerEncoderLayer(d_model=d_model, nhead=n_heads, dim_feedforward=d_ff,
-                                             batch_first=True, dropout=0.05, activation='gelu')
-        self.encoder = nn.TransformerEncoder(encoder, num_layers=n_layers)
-        self.output = nn.Linear(d_model, vocab_size)
+        layer = nn.TransformerEncoderLayer(d_model=d_model, nhead=n_heads,
+                                           dim_feedforward=d_ff, dropout=0.05,
+                                           activation='gelu', batch_first=True)
+        self.encoder = nn.TransformerEncoder(layer, num_layers=n_layers)
+        self.output = nn.Linear(d_model, VOCAB_SIZE)
 
     def forward(self, ids):
         positions = torch.arange(ids.size(1), device=ids.device).unsqueeze(0)
         x = self.token_embedding(ids) + self.position_embedding(positions)
-        mask = torch.triu(torch.ones(ids.size(1), ids.size(1), dtype=torch.bool, device=ids.device), diagonal=1)
+        mask = torch.triu(torch.ones(ids.size(1), ids.size(1), dtype=torch.bool,
+                                     device=ids.device), diagonal=1)
         x = self.encoder(x, mask=mask)
         return self.output(x)
 
@@ -65,7 +65,6 @@ class Trainer:
         self.lock = threading.RLock()
         self.running = False
         self.stop_requested = False
-        self.thread = None
         self.status = 'idle'
         self.epoch = 0
         self.total_epochs = 0
@@ -73,57 +72,59 @@ class Trainer:
         self.message = 'Готов к обучению'
         self.pairs = []
         self.vocab = {}
-        self.model = None
+        self.model = Transformer()
         self.load()
 
-    def save(self):
-        with self.lock:
-            if self.model is not None:
-                torch.save({'model': self.model.state_dict(), 'vocab': self.vocab,
-                            'loss': self.loss, 'config': {'d_model':128,'n_heads':4,'d_ff':512,'n_layers':3}}, MODEL_PATH)
-            with open(PAIRS_PATH, 'w', encoding='utf-8') as f:
-                json.dump(self.pairs, f, ensure_ascii=False)
-            with open(STATE_PATH, 'w', encoding='utf-8') as f:
-                json.dump(self.public_state(), f, ensure_ascii=False)
-
-    def load(self):
-        if os.path.exists(PAIRS_PATH):
-            with open(PAIRS_PATH, 'r', encoding='utf-8') as f:
-                self.pairs = json.load(f)
-        if os.path.exists(MODEL_PATH):
-            try:
-                checkpoint = torch.load(MODEL_PATH, map_location='cpu', weights_only=True)
-                self.vocab = checkpoint['vocab']
-                self.loss = checkpoint.get('loss')
-                self.model = Transformer()
-                self.model.load_state_dict(checkpoint['model'])
-                self.message = 'Модель загружена с диска'
-                return
-            except Exception as exc:
-                self.message = 'Не удалось загрузить чекпоинт: ' + str(exc)
-        self.rebuild_vocab()
-        self.model = Transformer()
-
     def rebuild_vocab(self):
-        self.vocab = {token: i for i, token in enumerate(SPECIAL)}
+        vocab = {token: index for index, token in enumerate(SPECIAL)}
         next_id = len(SPECIAL)
         for pair in self.pairs:
             for token in tokenize(pair['q'] + ' ' + pair['a']):
-                if token not in self.vocab and next_id < MAX_VOCAB:
-                    self.vocab[token] = next_id
+                if token not in vocab and next_id < VOCAB_SIZE:
+                    vocab[token] = next_id
                     next_id += 1
+        self.vocab = vocab
+
+    def save(self):
+        with self.lock:
+            cpu_model = self.model.cpu()
+            torch.save({'model': cpu_model.state_dict(), 'vocab': self.vocab,
+                        'loss': self.loss, 'config': {'d_model': 128, 'n_heads': 4,
+                                                      'd_ff': 512, 'n_layers': 3}},
+                       MODEL_PATH)
+            with open(PAIRS_PATH, 'w', encoding='utf-8') as file:
+                json.dump(self.pairs, file, ensure_ascii=False)
+
+    def load(self):
+        if os.path.exists(PAIRS_PATH):
+            try:
+                with open(PAIRS_PATH, 'r', encoding='utf-8') as file:
+                    self.pairs = json.load(file)
+            except Exception:
+                self.pairs = []
+        self.rebuild_vocab()
+        if os.path.exists(MODEL_PATH):
+            try:
+                checkpoint = torch.load(MODEL_PATH, map_location='cpu', weights_only=True)
+                self.model.load_state_dict(checkpoint['model'])
+                self.vocab = checkpoint.get('vocab', self.vocab)
+                self.loss = checkpoint.get('loss')
+                self.message = 'Модель загружена с диска'
+            except Exception as exc:
+                self.message = 'Не удалось загрузить чекпоинт: ' + str(exc)
 
     def public_state(self):
-        return {'running': self.running, 'status': self.status, 'epoch': self.epoch,
-                'total_epochs': self.total_epochs, 'loss': self.loss,
-                'pairs': len(self.pairs), 'vocab': len(self.vocab),
-                'message': self.message, 'parameters': sum(p.numel() for p in self.model.parameters()) if self.model else None}
+        return {'running': self.running, 'status': self.status,
+                'epoch': self.epoch, 'total_epochs': self.total_epochs,
+                'loss': self.loss, 'pairs': len(self.pairs),
+                'vocab': len(self.vocab), 'message': self.message,
+                'parameters': sum(parameter.numel() for parameter in self.model.parameters())}
 
-    def add_pairs(self, raw_pairs):
+    def add_pairs(self, items):
         added = 0
-        for item in raw_pairs:
-            q = item.get('q', '').strip()
-            a = item.get('a', '').strip()
+        for item in items:
+            q = str(item.get('q', '')).strip()
+            a = str(item.get('a', '')).strip()
             if q and a:
                 self.pairs.append({'q': q, 'a': a})
                 added += 1
@@ -131,7 +132,7 @@ class Trainer:
         self.save()
         return added
 
-    def start(self, epochs=30):
+    def start(self, epochs):
         if self.running:
             return False
         if not self.pairs:
@@ -142,8 +143,7 @@ class Trainer:
         self.status = 'training'
         self.total_epochs = max(1, min(int(epochs), 100))
         self.epoch = 0
-        self.thread = threading.Thread(target=self.train_loop, daemon=True)
-        self.thread.start()
+        threading.Thread(target=self.train_loop, daemon=True).start()
         return True
 
     def stop(self):
@@ -155,108 +155,107 @@ class Trainer:
             self.rebuild_vocab()
             dataset = PairDataset(self.pairs, self.vocab)
             if len(dataset) == 0:
+                self.status = 'error'
                 self.message = 'Нет примеров для обучения'
                 return
-            optimizer = torch.optim.AdamW(self.model.parameters(), lr=3e-4, weight_decay=0.01)
+
+            loader = DataLoader(dataset, batch_size=4, shuffle=True)
             device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
             self.model.to(device)
             self.model.train()
-            loader = DataLoader(dataset, batch_size=4, shuffle=True)
+            optimizer = torch.optim.AdamW(self.model.parameters(), lr=3e-4,
+                                          weight_decay=0.01)
 
             for epoch in range(1, self.total_epochs + 1):
                 if self.stop_requested:
                     break
-                total = 0.0
-                count = 0
+                total_loss = 0.0
+                batches = 0
                 for batch in loader:
                     if self.stop_requested:
                         break
                     batch = batch.to(device)
-                    if batch.size(1) < 2:
-                        continue
                     inputs = batch[:, :-1]
                     targets = batch[:, 1:]
                     optimizer.zero_grad(set_to_none=True)
                     logits = self.model(inputs)
-                    loss = nn.functional.cross_entropy(logits.reshape(-1, MAX_VOCAB), targets.reshape(-1), ignore_index=1)
+                    loss = nn.functional.cross_entropy(
+                        logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1), ignore_index=1)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                     optimizer.step()
-                    total += float(loss.detach().cpu())
-                    count += 1
-                    time.sleep(0.002)
+                    total_loss += float(loss.detach().cpu())
+                    batches += 1
+                    time.sleep(0.001)
 
                 self.epoch = epoch
-                self.loss = total / max(count, 1)
-                self.message = f'Эпо��а {epoch}/{self.total_epochs}, loss={self.loss:.4f}'
-                self.model.cpu()
+                self.loss = total_loss / max(batches, 1)
+                self.message = f'Эпоха {epoch}/{self.total_epochs}, loss={self.loss:.4f}'
                 self.save()
-                self.model.to(device)
         except Exception as exc:
             self.status = 'error'
             self.message = 'Ошибка обучения: ' + str(exc)
         finally:
+            self.running = False
             if self.stop_requested:
                 self.status = 'stopped'
                 self.message = 'Обучение остановлено'
             elif self.status != 'error':
                 self.status = 'ready'
-                if not self.stop_requested:
-                    self.message = 'Обучение завершено'
-            self.running = False
+                self.message = 'Обучение завершено'
             self.save()
 
     def generate(self, prompt, max_new=80):
-        if self.model is None:
-            return ''
-        ids = [2] + [self.vocab.get(t, 0) for t in tokenize(prompt)[-MAX_LEN+10:]]
+        ids = [2] + [self.vocab.get(token, 0) for token in tokenize(prompt)[-MAX_LEN + 10:]]
         ids = torch.tensor([ids], dtype=torch.long)
+        reverse_vocab = {value: key for key, value in self.vocab.items()}
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model.to(device)
         self.model.eval()
-        generated = []
-        rev = {v: k for k, v in self.vocab.items()}
+        result = []
         with torch.no_grad():
             for _ in range(max_new):
-                ids_device = ids[:, -MAX_LEN:].to(device)
-                logits = self.model(ids_device)[0, -1] / 0.7
-                topk = torch.topk(logits, 20)
-                probs = torch.softmax(topk.values, dim=-1)
-                nxt = topk.indices[torch.multinomial(probs, 1)].item()
-                if nxt == 3:
+                context = ids[:, -MAX_LEN:].to(device)
+                logits = self.model(context)[0, -1] / 0.7
+                top = torch.topk(logits, 20)
+                probabilities = torch.softmax(top.values, dim=-1)
+                next_id = top.indices[torch.multinomial(probabilities, 1)].item()
+                if next_id == 3:
                     break
-                generated.append(nxt)
-                ids = torch.cat([ids, torch.tensor([[nxt]])], dim=1)
-        output = []
-        for i in generated:
-            token = rev.get(i)
-            if token and token not in SPECIAL:
-                output.append(token)
+                result.append(next_id)
+                ids = torch.cat([ids, torch.tensor([[next_id]])], dim=1)
+
+        output = [reverse_vocab[id] for id in result
+                  if reverse_vocab.get(id) not in SPECIAL]
         text = ''
         no_before = {'.', ',', '!', '?', ';', ':', '—', '–', ')', '»', '"', "'"}
         no_after = {'(', '«', '"', "'"}
-        for i, token in enumerate(output):
-            if i == 0:
+        for index, token in enumerate(output):
+            if index == 0:
                 text += token
-            elif token in no_before or (output[i-1] in no_after):
+            elif token in no_before or output[index - 1] in no_after:
                 text += token
             else:
                 text += ' ' + token
         if text and text[-1] not in '.!?':
             text += '.'
-        return text[:1].upper() + text[1:] if text else '…'
+        return (text[:1].upper() + text[1:] if text else '…')
 
 
 trainer = Trainer()
+app = Flask(__name__, static_folder='.')
+CORS(app)
 
 
 @app.route('/')
 def index():
     return send_file('V7 Server Chat.html')
 
+
 @app.route('/api/status')
 def status():
     return jsonify(trainer.public_state())
+
 
 @app.route('/api/pairs', methods=['GET', 'POST', 'DELETE'])
 def pairs_api():
@@ -268,11 +267,12 @@ def pairs_api():
         trainer.save()
         return jsonify({'ok': True})
     body = request.get_json(silent=True) or {}
-    raw = body.get('pairs', [])
+    items = body.get('pairs', [])
     if isinstance(body.get('q'), str) and isinstance(body.get('a'), str):
-        raw = [{'q': body['q'], 'a': body['a']}]
-    added = trainer.add_pairs(raw)
+        items = [{'q': body['q'], 'a': body['a']}]
+    added = trainer.add_pairs(items)
     return jsonify({'added': added, 'pairs': len(trainer.pairs)})
+
 
 @app.route('/api/train', methods=['POST'])
 def train_api():
@@ -281,16 +281,18 @@ def train_api():
         return jsonify({'ok': True})
     return jsonify({'ok': False, 'message': trainer.message}), 409
 
+
 @app.route('/api/stop', methods=['POST'])
 def stop_api():
     trainer.stop()
     return jsonify({'ok': True})
 
+
 @app.route('/api/chat', methods=['POST'])
 def chat_api():
     body = request.get_json(silent=True) or {}
-    answer = trainer.generate(body.get('message', ''))
-    return jsonify({'answer': answer})
+    return jsonify({'answer': trainer.generate(body.get('message', ''))})
+
 
 @app.route('/api/model/download')
 def download_model():

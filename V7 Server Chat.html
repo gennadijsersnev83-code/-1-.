@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatAI V7 — серверное обучение</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#11131a;color:#edf0f7;display:grid;grid-template-columns:1fr 420px;height:100vh}button,textarea,input{font:inherit}button{border:0;border-radius:8px;background:#7565e8;color:white;padding:9px 12px;cursor:pointer}button.secondary{background:#343844}button.danger{background:#a62d43}button:disabled{opacity:.5}.chat,.train{min-height:0;padding:16px;display:flex;flex-direction:column}.chat{border-right:1px solid #30333d}.train{overflow:auto}.messages{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px}.msg{padding:9px 12px;border-radius:10px;max-width:82%;white-space:pre-wrap}.user{background:#4d55aa;align-self:flex-end}.bot{background:#292c36;align-self:flex-start}.row{display:flex;gap:8px;margin-top:8px}.row input{flex:1}.train textarea{min-height:180px;resize:vertical}.train textarea,input{background:#1d2028;border:1px solid #353946;border-radius:8px;color:white;padding:9px}.train input{width:100%;margin:8px 0}.status{padding:8px;background:#1d2028;border-radius:8px;margin:8px 0;font-size:13px}.progress{height:7px;background:#252832;border-radius:5px;overflow:hidden}.progress div{height:100%;width:0;background:#7565e8}.stats{display:flex;justify-content:space-between;font-size:12px;color:#abb1c1}.hint{font-size:12px;color:#abb1c1}
+</style>
+</head>
+<body>
+<section class="chat">
+<h2>ChatAI V7</h2>
+<div id="messages" class="messages"><div class="msg bot">Модель готова к серверному общению.</div></div>
+<div class="row"><input id="chatInput" placeholder="Сообщение"><button id="sendBtn">Отправить</button></div>
+</section>
+<aside class="train">
+<h3>Обучение на сервере</h3>
+<div id="serverStatus" class="status">Подключение...</div>
+<div class="progress"><div id="progressBar"></div></div>
+<div class="stats"><span>Пар: <b id="pairCount">0</b></span><span>Loss: <b id="loss">—</b></span><span>Параметров: <b id="parameters">—</b></span></div>
+<textarea id="pairsInput" placeholder="привет | Привет! Чем могу помочь?
+как дела | Отлично. А у тебя?"></textarea>
+<div class="row"><button id="addBtn">Добавить пары</button><button id="clearBtn" class="danger">Очистить</button></div>
+<input id="epochs" type="number" min="1" max="100" value="30">
+<div class="row"><button id="trainBtn">Обучить 30 эпох</button><button id="stopBtn" class="secondary" disabled>Стоп</button><button id="downloadBtn" class="secondary">Скачать модель</button></div>
+<p class="hint">Обучение продолжается на сервере при переключении вкладок и закрытии этой страницы.</p>
+</aside>
+<script>
+const $ = id => document.getElementById(id);
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {headers: {'Content-Type':'application/json'}, ...options});
+  return response.json();
+}
+
+function addMessage(role, text) {
+  const message = document.createElement('div');
+  message.className = 'msg ' + role;
+  message.textContent = text;
+  $('messages').appendChild(message);
+  $('messages').scrollTop = 999999;
+}
+
+$('addBtn').onclick = async () => {
+  const pairs = $('pairsInput').value.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+    const separator = line.indexOf('|');
+    return separator >= 0 ? {q: line.slice(0, separator).trim(), a: line.slice(separator + 1).trim()} : null;
+  }).filter(pair => pair && pair.q && pair.a);
+  if (!pairs.length) return;
+  await api('/api/pairs', {method:'POST', body:JSON.stringify({pairs})});
+  $('pairsInput').value = '';
+  refreshStatus();
+};
+
+$('clearBtn').onclick = async () => {
+  if (!confirm('Очистить все обучающие пары?')) return;
+  await api('/api/pairs', {method:'DELETE'});
+  refreshStatus();
+};
+
+$('trainBtn').onclick = async () => {
+  const epochs = Number($('epochs').value) || 30;
+  const result = await api('/api/train', {method:'POST', body:JSON.stringify({epochs})});
+  if (!result.ok) alert(result.message);
+};
+
+$('stopBtn').onclick = () => api('/api/stop', {method:'POST'});
+$('downloadBtn').onclick = () => location.href = '/api/model/download';
+
+async function send() {
+  const input = $('chatInput');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  addMessage('user', text);
+  const result = await api('/api/chat', {method:'POST', body:JSON.stringify({message:text})});
+  addMessage('bot', result.answer || '…');
+}
+$('sendBtn').onclick = send;
+$('chatInput').addEventListener('keydown', event => {
+  if (event.key === 'Enter') send();
+});
+
+async function refreshStatus() {
+  try {
+    const state = await api('/api/status');
+    $('serverStatus').textContent = state.message;
+    $('pairCount').textContent = state.pairs;
+    $('loss').textContent = state.loss == null ? '—' : Number(state.loss).toFixed(4);
+    $('parameters').textContent = state.parameters ? state.parameters.toLocaleString('ru-RU') : '—';
+    $('progressBar').style.width = state.total_epochs ? (state.epoch / state.total_epochs * 100) + '%' : '0%';
+    $('stopBtn').disabled = !state.running;
+    $('trainBtn').disabled = state.running;
+  } catch (error) {
+    $('serverStatus').textContent = 'Сервер недоступен';
+  }
+}
+
+setInterval(refreshStatus, 1000);
+refreshStatus();
+</script>
+</body>
+</html>
